@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Speech to Text - Live</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <nav>
+    <b>🎙️ Speech to Text</b>
+    <a class="active" href="/">Live</a>
+    <a href="/dashboard">Dashboard</a>
+  </nav>
+  <main>
+    <div class="card">
+      <div class="row">
+        <div style="flex:2; min-width:180px">
+          <label for="title">Title (optional)</label>
+          <input id="title" placeholder="e.g. Team standup">
+        </div>
+        <div style="flex:1; min-width:180px">
+          <label for="mode">Language</label>
+          <select id="mode">
+            <option value="hi-en">Hindi + English (Devanagari + Latin)</option>
+            <option value="hinglish">Hinglish (all Roman letters)</option>
+            <option value="auto">Auto-detect</option>
+            <option value="hi">Hindi only</option>
+            <option value="en">English only</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <button id="mic" class="mic" title="Start / stop">🎤</button>
+        <div>
+          <div id="status" class="status">Click the microphone and start speaking.</div>
+          <div class="status">Tip: mic access needs <code>https://</code> or <code>localhost</code>.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <label>Transcript</label>
+      <div id="transcript" class="transcript"></div>
+      <div id="saved" class="status" style="margin-top:12px"></div>
+    </div>
+  </main>
+
+  <script>
+    const micBtn = document.getElementById("mic");
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript");
+    const savedEl = document.getElementById("saved");
+
+    let ws = null, audioCtx = null, stream = null, node = null, recording = false;
+    let finalText = "";
+
+    // AudioWorklet: runs on the audio thread, converts mic audio to 16 kHz
+    // 16-bit PCM (what the server expects) and posts small chunks to us.
+    const workletCode = `
+      class PCMProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.ratio = sampleRate / 16000;
+          this.acc = 0; this.cnt = 0; this.phase = 0; this.out = [];
+        }
+        process(inputs) {
+          const ch = inputs[0][0];
+          if (!ch) return true;
+          for (let i = 0; i < ch.length; i++) {
+            this.acc += ch[i]; this.cnt++; this.phase++;
+            if (this.phase >= this.ratio) {
+              this.out.push(this.acc / this.cnt);
+              this.acc = 0; this.cnt = 0; this.phase -= this.ratio;
+            }
+          }
+          if (this.out.length >= 4096) {
+            const pcm = new Int16Array(this.out.length);
+            for (let i = 0; i < pcm.length; i++) {
+              const s = Math.max(-1, Math.min(1, this.out[i]));
+              pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+            }
+            this.port.postMessage(pcm.buffer, [pcm.buffer]);
+            this.out = [];
+          }
+          return true;
+        }
+      }
+      registerProcessor("pcm-processor", PCMProcessor);
+    `;
+
+    function render(partial) {
+      transcriptEl.innerHTML = "";
+      transcriptEl.append(document.createTextNode(finalText));
+      if (partial) {
+        const span = document.createElement("span");
+        span.className = "partial";
+        span.textContent = (finalText ? " " : "") + partial;
+        transcriptEl.append(span);
+      }
+    }
+
+    async function start() {
+      finalText = ""; render(""); savedEl.textContent = "";
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+        });
+      } catch (e) {
+        statusEl.textContent = "Microphone blocked: " + e.message;
+        return;
+      }
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws/transcribe`);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => ws.send(JSON.stringify({
+        type: "start",
+        mode: document.getElementById("mode").value,
+        title: document.getElementById("title").value
+      }));
+
+      ws.onmessage = async (ev) => {
+        const m = JSON.parse(ev.data);
+        if (m.type === "ready") { await beginCapture(); }
+        else if (m.type === "partial") { render(m.text); }
+        else if (m.type === "final") { finalText += (finalText ? " " : "") + m.text; render(""); }
+        else if (m.type === "saved") {
+          savedEl.innerHTML = `✅ Saved as #${m.id}. <a href="/dashboard">Open dashboard</a>`;
+        }
+      };
+      ws.onclose = () => { if (recording) stop(); };
+      ws.onerror = () => { statusEl.textContent = "Connection error."; };
+      statusEl.textContent = "Connecting...";
+    }
+
+    async function beginCapture() {
+      audioCtx = new AudioContext();
+      const url = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+      await audioCtx.audioWorklet.addModule(url);
+      const source = audioCtx.createMediaStreamSource(stream);
+      node = new AudioWorkletNode(audioCtx, "pcm-processor");
+      node.port.onmessage = (e) => {
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(e.data);
+      };
+      source.connect(node);
+      recording = true;
+      micBtn.classList.add("rec");
+      statusEl.textContent = "Listening... speak now. Click again to stop.";
+    }
+
+    function stop() {
+      recording = false;
+      micBtn.classList.remove("rec");
+      if (node) { node.disconnect(); node = null; }
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      if (audioCtx) { audioCtx.close(); audioCtx = null; }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "stop" }));  // server flushes, saves, then closes
+        statusEl.textContent = "Finishing and saving...";
+      } else {
+        statusEl.textContent = "Stopped.";
+      }
+    }
+
+    micBtn.addEventListener("click", () => { recording ? stop() : start(); });
+  </script>
+</body>
+</html>

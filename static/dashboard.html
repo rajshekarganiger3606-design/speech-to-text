@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Speech to Text - Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <nav>
+    <b>🎙️ Speech to Text</b>
+    <a href="/">Live</a>
+    <a class="active" href="/dashboard">Dashboard</a>
+  </nav>
+  <main>
+    <div class="card">
+      <div class="row">
+        <input id="search" placeholder="Search title or text..." style="flex:1; min-width:200px">
+        <button id="newBtn">+ New</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Title</th><th>Text</th><th>Lang</th><th>Created</th><th></th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" class="status" style="display:none; padding:12px">Nothing here yet. Record something on the Live page or click "+ New".</div>
+      <div class="pager">
+        <span id="count" class="status"></span>
+        <button class="secondary" id="prev">‹ Prev</button>
+        <button class="secondary" id="next">Next ›</button>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="dlg">
+    <h3 id="dlgTitle">Edit</h3>
+    <div class="field"><label>Title</label><input id="fTitle" maxlength="200"></div>
+    <div class="field"><label>Language</label><input id="fLang" placeholder="hi, en, hi+en..."></div>
+    <div class="field"><label>Text</label><textarea id="fText"></textarea></div>
+    <div class="actions">
+      <button class="secondary" id="cancel">Cancel</button>
+      <button id="save">Save</button>
+    </div>
+  </dialog>
+
+  <script>
+    const PAGE = 10;
+    let skip = 0, total = 0, editingId = null, timer = null;
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, opts) {
+      const res = await fetch(path, opts);
+      if (!res.ok) throw new Error((await res.text()) || res.statusText);
+      return res.status === 204 ? null : res.json();
+    }
+
+    async function load() {
+      const q = encodeURIComponent($("search").value.trim());
+      const data = await api(`/api/transcriptions?skip=${skip}&limit=${PAGE}&q=${q}`);
+      total = data.total;
+      const tbody = $("rows");
+      tbody.innerHTML = "";
+      for (const t of data.items) {
+        const tr = document.createElement("tr");
+        const cells = [
+          t.id, t.title, t.text,
+          t.language || "-",
+          new Date(t.created_at).toLocaleString()
+        ];
+        cells.forEach((v, i) => {
+          const td = document.createElement("td");
+          if (i === 2) td.className = "text";
+          if (i === 3) { const b = document.createElement("span"); b.className = "badge"; b.textContent = v; td.append(b); }
+          else td.textContent = v;      // textContent = safe against HTML injection
+          tr.append(td);
+        });
+        const act = document.createElement("td");
+        const edit = document.createElement("button"); edit.className = "secondary"; edit.textContent = "Edit";
+        edit.onclick = () => openDialog(t);
+        const del = document.createElement("button"); del.className = "danger"; del.textContent = "Delete"; del.style.marginLeft = "6px";
+        del.onclick = () => remove(t);
+        act.append(edit, del);
+        tr.append(act);
+        tbody.append(tr);
+      }
+      $("empty").style.display = data.items.length ? "none" : "block";
+      $("count").textContent = total ? `${skip + 1}-${Math.min(skip + PAGE, total)} of ${total}` : "0 results";
+      $("prev").disabled = skip === 0;
+      $("next").disabled = skip + PAGE >= total;
+    }
+
+    function openDialog(t) {
+      editingId = t ? t.id : null;
+      $("dlgTitle").textContent = t ? `Edit #${t.id}` : "New transcription";
+      $("fTitle").value = t ? t.title : "";
+      $("fLang").value = t ? (t.language || "") : "";
+      $("fText").value = t ? t.text : "";
+      $("dlg").showModal();
+    }
+
+    async function save() {
+      const body = {
+        title: $("fTitle").value.trim() || "Untitled",
+        language: $("fLang").value.trim() || null,
+        text: $("fText").value
+      };
+      try {
+        if (editingId) await api(`/api/transcriptions/${editingId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        else await api("/api/transcriptions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        $("dlg").close();
+        load();
+      } catch (e) { alert("Could not save: " + e.message); }
+    }
+
+    async function remove(t) {
+      if (!confirm(`Delete "${t.title}"?`)) return;
+      await api(`/api/transcriptions/${t.id}`, { method: "DELETE" });
+      if (skip > 0 && skip >= total - 1) skip = Math.max(0, skip - PAGE);
+      load();
+    }
+
+    $("newBtn").onclick = () => openDialog(null);
+    $("cancel").onclick = () => $("dlg").close();
+    $("save").onclick = save;
+    $("prev").onclick = () => { skip = Math.max(0, skip - PAGE); load(); };
+    $("next").onclick = () => { skip += PAGE; load(); };
+    $("search").oninput = () => { clearTimeout(timer); timer = setTimeout(() => { skip = 0; load(); }, 250); };
+    load();
+  </script>
+</body>
+</html>
