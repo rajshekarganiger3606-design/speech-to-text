@@ -11,7 +11,7 @@ COPY app ./app
 COPY static ./static
 
 # Download the Whisper model at build time so the first request is fast.
-ARG WHISPER_MODEL=small
+ARG WHISPER_MODEL=base
 ENV WHISPER_MODEL=${WHISPER_MODEL}
 RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8')"
 
