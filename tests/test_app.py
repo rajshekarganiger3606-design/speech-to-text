@@ -52,6 +52,14 @@ def test_pages_load(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_enhance_text_cleanup():
+    from app.stt import enhance_text
+
+    assert enhance_text("  hello   hello  world ") == "Hello world."
+    assert enhance_text("नमस्ते world") == "नमस्ते world."
+    assert enhance_text("hello!") == "Hello!"
+
+
 def test_live_websocket_saves_transcription(client):
     sr = 16000
     t = np.arange(sr) / sr
@@ -71,7 +79,7 @@ def test_live_websocket_saves_transcription(client):
                 saved = msg
                 break
         assert saved is not None
-        assert "mock transcript" in saved["text"]
+        assert "Mock transcript" in saved["text"]
 
     row = client.get(f"/api/transcriptions/{saved['id']}").json()
     assert row["source"] == "live"

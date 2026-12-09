@@ -15,6 +15,7 @@ How "real-time" works (simple version):
 """
 import asyncio
 import os
+import re
 from typing import Awaitable, Callable, List, Optional, Tuple
 
 import numpy as np
@@ -32,6 +33,28 @@ HINGLISH_PROMPT = "Namaste, aap kaise hain? Main theek hoon. Hello, how are you?
 HI_EN_PROMPT = "नमस्ते, आप कैसे हैं? Hello, how are you? मीटिंग कल सुबह है, okay?"
 
 
+def enhance_text(text: str) -> str:
+    """Clean Whisper output without changing the language or meaning."""
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if not text:
+        return ""
+
+    # Collapse repeated tokens emitted during a shaky final transcription.
+    words = text.split()
+    cleaned = []
+    for word in words:
+        if len(cleaned) >= 1 and word.casefold() == cleaned[-1].casefold():
+            continue
+        cleaned.append(word)
+    text = " ".join(cleaned).strip()
+
+    if text and text[0].isalpha():
+        text = text[0].upper() + text[1:]
+    if text[-1] not in ".!?।!?\"'":
+        text += "."
+    return text
+
+
 class BaseTranscriber:
     def transcribe(self, audio: np.ndarray, mode: str = "auto") -> Tuple[str, str]:
         """audio: float32 mono 16 kHz in [-1, 1]. Returns (text, language_code)."""
@@ -41,7 +64,7 @@ class BaseTranscriber:
 class MockTranscriber(BaseTranscriber):
     def transcribe(self, audio, mode="auto"):
         seconds = len(audio) / SAMPLE_RATE
-        return f"[mock transcript of {seconds:.1f}s audio]", "en"
+        return enhance_text(f"mock transcript of {seconds:.1f}s audio"), "en"
 
 
 class WhisperTranscriber(BaseTranscriber):
@@ -77,13 +100,15 @@ class WhisperTranscriber(BaseTranscriber):
             audio,
             language=language,
             task="transcribe",
-            beam_size=1,  # greedy = fastest, good enough for live use
+            beam_size=5,
+            best_of=5,
+            temperature=0.0,
             vad_filter=True,  # skips silence, avoids "hallucinated" text
             initial_prompt=prompt,
             condition_on_previous_text=False,
         )
         text = " ".join(s.text.strip() for s in segments).strip()
-        return text, info.language
+        return enhance_text(text), info.language
 
 
 _transcriber: Optional[BaseTranscriber] = None
